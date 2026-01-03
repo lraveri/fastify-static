@@ -2437,10 +2437,14 @@ test('if dotfiles are properly served according to plugin options', async (t) =>
 
 test('register with failing glob handler', async (t) => {
   const fastifyStatic = proxyquire.noCallThru()('../', {
-    glob: function globStub (_pattern, _options, cb) {
-      process.nextTick(function () {
-        return cb(new Error('mock glob error'))
-      })
+    'node:fs/promises': {
+      glob: function globStub () {
+        return {
+          [Symbol.asyncIterator]: async function * () {
+            throw new Error('mock glob error')
+          }
+        }
+      }
     }
   })
 
@@ -3271,6 +3275,76 @@ test('should follow symbolic link without wildcard', async (t) => {
   const response2 = await fetch('http://localhost:' + fastify.server.address().port + '/dir/symlink/subdir/subdir/index.html')
   t.assert.ok(response2.ok)
   t.assert.deepStrictEqual(response2.status, 200)
+})
+
+test('register with wildcard false handles symlink entries', async (t) => {
+  t.plan(4)
+
+  const root = path.join(__dirname, '/static')
+  const symlinkDirEntry = {
+    name: 'symlink-dir',
+    parentPath: root,
+    isFile: () => false,
+    isSymbolicLink: () => true
+  }
+  const symlinkFileEntry = {
+    name: 'symlink-file',
+    parentPath: root,
+    isFile: () => false,
+    isSymbolicLink: () => true
+  }
+  const nestedEntry = {
+    name: 'nested.txt',
+    parentPath: path.join(root, 'symlink-dir'),
+    isFile: () => true,
+    isSymbolicLink: () => false
+  }
+  const statCalls = new Map()
+
+  const fastifyStatic = proxyquire.noCallThru()('../', {
+    'node:fs/promises': {
+      glob: (patterns) => {
+        const isSymlinkDirPatterns = Array.isArray(patterns) &&
+          patterns.some((pattern) => pattern.startsWith('symlink-dir/'))
+        const entries = isSymlinkDirPatterns
+          ? [nestedEntry]
+          : [symlinkDirEntry, symlinkDirEntry, symlinkFileEntry]
+
+        return {
+          [Symbol.asyncIterator]: async function * () {
+            for (const entry of entries) {
+              yield entry
+            }
+          }
+        }
+      },
+      stat: async (targetPath) => {
+        const key = path.basename(targetPath)
+        statCalls.set(key, (statCalls.get(key) || 0) + 1)
+
+        if (key === 'symlink-file') {
+          return { isFile: () => true, isDirectory: () => false }
+        }
+        if (key === 'symlink-dir') {
+          return { isFile: () => false, isDirectory: () => true }
+        }
+
+        return { isFile: () => false, isDirectory: () => false }
+      }
+    }
+  })
+
+  const fastify = Fastify()
+  fastify.register(fastifyStatic, { root, wildcard: false })
+
+  t.after(() => fastify.close())
+
+  await fastify.ready()
+
+  t.assert.ok(fastify.hasRoute({ method: 'GET', url: '/symlink-file' }))
+  t.assert.ok(fastify.hasRoute({ method: 'GET', url: '/symlink-dir/nested.txt' }))
+  t.assert.strictEqual(statCalls.get('symlink-dir'), 1)
+  t.assert.strictEqual(statCalls.get('symlink-file'), 1)
 })
 
 test('should serve files into hidden dir with wildcard `false`', async (t) => {

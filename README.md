@@ -230,10 +230,10 @@ Default: `true`
 
 If `true`, `@fastify/static` adds a wildcard route to serve files.
 If `false`, it globs the filesystem for all defined files in the
-served folder (`${root}/**/**`) and creates the necessary routes,
+served folder (`${root}/**/*`) and creates the necessary routes,
 but will not serve newly added files.
 
-The default options of [`glob`](https://www.npmjs.com/package/glob)
+The default options of Node.js native [`fs.promises.glob`](https://nodejs.org/api/fs.html#fspromisesglobpattern-options)
 are applied for getting the file list.
 
 This option cannot be `false` if `redirect` is `true` and `ignoreTrailingSlash` is `true`.
@@ -242,8 +242,8 @@ This option cannot be `false` if `redirect` is `true` and `ignoreTrailingSlash` 
 
 Default: `undefined`
 
-This is passed to [`glob`](https://www.npmjs.com/package/glob)
-as the `ignore` option. It can be used to ignore files or directories
+This is passed to Node.js native `fs.promises.glob`
+as the `exclude` option. It can be used to ignore files or directories
 when using the `wildcard: false` option.
 
 #### `allowedPath`

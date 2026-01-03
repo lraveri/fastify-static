@@ -3,7 +3,7 @@
 const path = require('node:path')
 const { fileURLToPath } = require('node:url')
 const { statSync } = require('node:fs')
-const { glob } = require('glob')
+const { glob, stat } = require('node:fs/promises')
 const fp = require('fastify-plugin')
 const send = require('@fastify/send')
 const encodingNegotiator = require('@fastify/accept-negotiator')
@@ -19,6 +19,91 @@ send.mime.default_type = 'application/octet-stream'
 const encodingExtensionMap = {
   br: '.br',
   gzip: '.gz'
+}
+
+/**
+ * @param {string} rootPath
+ * @param {import("./types").FastifyStaticOptions} opts
+ * @returns {Promise<string[]>}
+ */
+async function listFilesFromRoot (rootPath, opts) {
+  const rootPathResolved = path.resolve(rootPath)
+  const globOptions = {
+    cwd: rootPath,
+    follow: true,
+    dot: opts.serveDotFiles,
+    withFileTypes: true
+  }
+
+  if (Array.isArray(opts.globIgnore) && opts.globIgnore.length > 0) {
+    globOptions.exclude = opts.globIgnore
+  }
+
+  const basePatterns = ['**']
+  if (opts.serveDotFiles) {
+    basePatterns.push('.*', '.*/**', '**/.*', '**/.*/**')
+  }
+
+  const files = new Set()
+  const visitedSymlinkDirs = new Set()
+
+  const toRelativePosix = (entry) => {
+    const absolutePath = path.join(entry.parentPath, entry.name)
+    let filePath = path.relative(rootPathResolved, absolutePath)
+    filePath = filePath.split(path.win32.sep).join(path.posix.sep)
+    return filePath
+  }
+
+  const buildPrefixedPatterns = (prefix) => {
+    const cleanPrefix = prefix.replace(/\/$/u, '')
+    return basePatterns.map((pattern) => `${cleanPrefix}/${pattern}`)
+  }
+
+  const addFilesFromPatterns = async (patterns) => {
+    for await (const entry of glob(patterns, globOptions)) {
+      if (!entry.isFile()) {
+        continue
+      }
+
+      files.add(toRelativePosix(entry))
+    }
+  }
+
+  for await (const entry of glob(basePatterns, globOptions)) {
+    if (entry.isFile()) {
+      files.add(toRelativePosix(entry))
+      continue
+    }
+
+    if (!entry.isSymbolicLink()) {
+      continue
+    }
+
+    const relPath = toRelativePosix(entry)
+    if (visitedSymlinkDirs.has(relPath)) {
+      continue
+    }
+
+    visitedSymlinkDirs.add(relPath)
+
+    let stats
+    try {
+      stats = await stat(path.join(entry.parentPath, entry.name))
+    } catch {
+      continue
+    }
+
+    if (stats.isFile()) {
+      files.add(relPath)
+      continue
+    }
+
+    if (stats.isDirectory()) {
+      await addFilesFromPatterns(buildPrefixedPatterns(relPath))
+    }
+  }
+
+  return Array.from(files)
 }
 
 /** @type {import("fastify").FastifyPluginAsync<import("./types").FastifyStaticOptions>} */
@@ -139,9 +224,7 @@ async function fastifyStatic (fastify, opts) {
       for (let rootPath of roots) {
         rootPath = rootPath.split(path.win32.sep).join(path.posix.sep)
         !rootPath.endsWith('/') && (rootPath += '/')
-        const files = await glob('**/**', {
-          cwd: rootPath, absolute: false, follow: true, nodir: true, dot: opts.serveDotFiles, ignore: opts.globIgnore
-        })
+        const files = await listFilesFromRoot(rootPath, opts)
 
         for (let file of files) {
           file = file.split(path.win32.sep).join(path.posix.sep)
